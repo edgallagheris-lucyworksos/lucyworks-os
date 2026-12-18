@@ -7,10 +7,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.auth import AuthContext, require_authenticated, require_roles
 from app.database import get_session
+from app.flow_forecast import ForecastRequest
+from app.flow_planner import RecoveryRequest
+from app.flow_simulation import SimulationRequest, simulate_day
 from app.operating_context_v26_service import OperatingContext, resolve_context
 from app.hospital_ops_models import OperationalArea, OperationalBlock, OperationalCommand
 from app.hospital_ops_service import (
@@ -45,6 +49,19 @@ def authorised_context(
             "activePremisesRef": context.premises_ref,
         })
     return context
+
+
+def _board_read_context(session: Session, auth: AuthContext, site: str) -> OperatingContext:
+    # Concurrent first reads can race while the demo context is provisioned.
+    # Only retry a unique violation before any board work in this request.
+    try:
+        return authorised_context(session, auth, site)
+    except IntegrityError as exc:
+        if (getattr(exc.orig, "sqlstate", None) != "23505"
+                and "UNIQUE constraint failed" not in str(exc.orig)):
+            raise
+        session.rollback()
+        return authorised_context(session, auth, site)
 
 
 class EmergencyPreviewPayload(BaseModel):
@@ -241,7 +258,7 @@ def get_day(
     session: Session = Depends(get_session),
     auth: AuthContext = Depends(require_authenticated),
 ) -> dict[str, Any]:
-    context = authorised_context(session, auth, premises_ref)
+    context = _board_read_context(session, auth, premises_ref)
     board = board_snapshot(session, context.premises_ref, operational_date)
     now = datetime.now(timezone.utc)
     horizon = now + timedelta(minutes=90)
@@ -390,3 +407,33 @@ def apply_emergency(
     session.refresh(emergency)
     result["emergencyBlock"] = block_dict(emergency)
     return result
+
+
+@router.post("/simulate")
+def simulate_overrun(
+    payload: SimulationRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_authenticated),
+) -> dict[str, Any]:
+    context = _board_read_context(session, auth, payload.premisesRef)
+    return simulate_day(session, context.premises_ref, payload)
+
+
+@router.post("/recovery-options")
+def recovery_options(
+    payload: RecoveryRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_authenticated),
+) -> dict[str, Any]:
+    context = _board_read_context(session, auth, payload.premisesRef)
+    return simulate_day(session, context.premises_ref, payload)
+
+
+@router.post("/forecast")
+def forecast_day(
+    payload: ForecastRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_authenticated),
+) -> dict[str, Any]:
+    context = _board_read_context(session, auth, payload.premisesRef)
+    return simulate_day(session, context.premises_ref, payload)

@@ -36,7 +36,7 @@ function clamp(value: number) { return Math.max(DAY_START, Math.min(DAY_END, val
 function level(value: string) { const v = value.toLowerCase(); return v === "red" || v === "critical" || v === "blocked" ? "red" : v === "amber" || v === "warning" ? "amber" : "green"; }
 
 export function HospitalCommandCentre() {
-  const { premisesRef, siteName } = useOperationalContext();
+  const { premisesRef, siteName, resolving } = useOperationalContext();
   const { blocks: staffWork, syncStatus } = useDayControlStore();
   const [board, setBoard] = useState<Board | null>(null);
   const [status, setStatus] = useState("Loading hospital state");
@@ -48,6 +48,7 @@ export function HospitalCommandCentre() {
   const [staffQuery, setStaffQuery] = useState("");
 
   const refresh = useCallback(async () => {
+    if (resolving) return;
     try {
       const data = await apiGet<Board>(`/api/v11/master-board/day?premises_ref=${encodeURIComponent(premisesRef)}&operational_date=${date}`);
       setBoard(data);
@@ -55,7 +56,7 @@ export function HospitalCommandCentre() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Hospital state unavailable");
     }
-  }, [date, premisesRef]);
+  }, [date, premisesRef, resolving]);
 
   useEffect(() => {
     void refresh();

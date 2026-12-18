@@ -9,6 +9,7 @@ export type OperationalContext = {
   premisesRef: string;
   siteName: string;
   version?: number;
+  resolving?: boolean;
 };
 
 type AuthorisedContextResponse = {
@@ -53,13 +54,13 @@ export async function loadOperationalContext(): Promise<OperationalContext> {
 }
 
 export function useOperationalContext(): OperationalContext {
-  const [context, setContext] = useState<OperationalContext>(fallbackContext);
+  const [context, setContext] = useState<OperationalContext>({ ...fallbackContext, resolving: true });
 
   useEffect(() => {
     let active = true;
     loadOperationalContext()
       .then(value => { if (active) setContext(value); })
-      .catch(() => {});
+      .catch(() => { if (active) setContext(fallbackContext); });
     return () => { active = false; };
   }, []);
 
