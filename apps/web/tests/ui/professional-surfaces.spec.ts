@@ -146,3 +146,41 @@ test("schedule overrun preview never applies a delay", async ({ page }) => {
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContain("/simulate");
 });
+
+test("combine disruptions, review a ranked plan and clear stale results on edit", async ({ page }) => {
+  await mockHospitalApi(page);
+  await page.route("**/api/v11/master-board/day?**", route => route.fulfill({
+    json: { ...hospitalBoard, liveWindow: { ...hospitalBoard.liveWindow, blocks: hospitalBoard.blocks } },
+  }));
+  const posts: string[] = [];
+  page.on("request", req => {
+    if (req.method()==="POST" && /master-board|hospital-ops/.test(req.url())) posts.push(req.url());
+  });
+  await page.route("**/api/v11/master-board/recovery-options", route => {
+    const body = route.request().postDataJSON();
+    expect(body.versions).toEqual({"block-1":1, "block-2":1});
+    expect(body.incidents[0]).toMatchObject({kind:"overrun", minutes:45, blockRef:"block-1"});
+    expect(body.incidents[1]).toMatchObject({kind:"absence", resourceRef:"staff-2", blockRef:"block-2"});
+    return route.fulfill({ json: {readOnly:true, incidentCount:2, blockCount:2, examined:3, limited:false,
+      plans:body.incidents[1].minutes===45 ? [{priorityDelay:750, totalDelay:15, reassignments:1, changes:[]}] : [],
+      reasons:body.incidents[1].minutes===45 ? [] : ["No verified cover"]} });
+  });
+  await page.goto("/hospital-board");
+  await page.getByRole("button",{name:"Schedule control"}).click();
+  await page.locator(".liveStrip button").filter({hasText:"Mabel"}).click();
+  const form = page.locator(".recoveryOptions");
+  await form.getByText("Compare multiple disruptions").click();
+  await form.getByRole("button",{name:"Add disruption"}).click();
+  await form.getByLabel("Disruption 2").selectOption("absence");
+  await form.getByLabel("Reference block 2").selectOption("block-2");
+  await form.getByRole("button",{name:"Find plans"}).click();
+  await expect(form.locator("summary").filter({hasText:"Best found · 15 min"})).toBeVisible();
+  await form.getByLabel("Duration (min)", {exact:true}).fill("60");
+  await expect(form.getByText(/Best found/)).toHaveCount(0);
+  await form.getByRole("button",{name:"Find plans"}).click();
+  await expect(form.getByText("No verified cover")).toBeVisible();
+  await form.getByRole("button",{name:"Remove 2"}).click();
+  await expect(form.getByText("No verified cover")).toHaveCount(0);
+  expect(posts).toHaveLength(2);
+  expect(posts.every(url=>url.endsWith("/recovery-options"))).toBe(true);
+});

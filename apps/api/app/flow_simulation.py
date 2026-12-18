@@ -1,4 +1,4 @@
-"""One operating day, one overrun. No commands, writes or inferred patient links."""
+"""Shared single-day projections for overrun previews and recovery searches."""
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -13,6 +13,7 @@ from app.hospital_ops_models import OperationalArea, OperationalBlock, Operation
 from app.hospital_ops_service import (
     _equipment_tokens, _staff_tokens, normalise_dt, parse_json, review_schedule,
 )
+from app.flow_planner import RecoveryRequest, plan_recovery
 from app.models import Shift, StaffMember
 
 
@@ -47,16 +48,20 @@ def _pressure(rows, areas):
     return issues
 
 
-def simulate_day(session: Session, site: str, request: SimulationRequest) -> dict:
+def simulate_day(session: Session, site: str, request: SimulationRequest | RecoveryRequest) -> dict:
     day = request.operationalDate
     rows = session.exec(select(OperationalBlock).where(
         OperationalBlock.premises_ref == site, OperationalBlock.operational_date == day,
         OperationalBlock.status.notin_(["cancelled", "done", "completed"]),
     ).order_by(OperationalBlock.starts_at, OperationalBlock.block_ref)).all()
     by_id = {r.block_ref: r for r in rows}
-    source = by_id.get(request.blockRef)
-    if not source or source.version != request.expectedVersion:
-        raise HTTPException(409, "Case unavailable or changed. Refresh the hospital board.")
+    if isinstance(request, RecoveryRequest):
+        if request.versions != {k: r.version for k, r in by_id.items()}:
+            raise HTTPException(409, "Schedule changed. Refresh before comparing plans.")
+    else:
+        source = by_id.get(request.blockRef)
+        if not source or source.version != request.expectedVersion:
+            raise HTTPException(409, "Case unavailable or changed. Refresh the hospital board.")
     areas = {a.area_ref: a for a in session.exec(select(OperationalArea).where(
         OperationalArea.premises_ref == site, OperationalArea.active == True
     )).all()}
@@ -102,7 +107,10 @@ def simulate_day(session: Session, site: str, request: SimulationRequest) -> dic
             notes.add(f"{key} has no recorded lead.")
         if parse_json(r.blockers_json, []):
             notes.add(f"{key} has recorded blockers. Review them on the board.")
-        for parent in parse_json(r.dependency_refs_json, []):
+        recorded_links = parse_json(r.dependency_refs_json, [])
+        if not isinstance(recorded_links, list) or not all(isinstance(p, str) for p in recorded_links):
+            raise HTTPException(409, f"Reconcile dependency records for {key}.")
+        for parent in recorded_links:
             if parent not in finished and parent not in links[key] and not any(
                 e.successor_block_ref == key and e.predecessor_block_ref == parent for e in edges
             ):
@@ -118,6 +126,18 @@ def simulate_day(session: Session, site: str, request: SimulationRequest) -> dic
 
     state = HospitalState(tuple(blocks))
     original = {b.id: b for b in blocks}
+    if isinstance(request, RecoveryRequest):
+        try:
+            inputs = (request, state, by_id, origin, areas, edges, staff, shifts, services, notes)
+            result = plan_recovery(*inputs)
+            if result["plans"]:
+                timing = plan_recovery(*inputs, timing_only=True)
+                result["timingOnly"] = timing["plans"][0] if timing["plans"] else None
+                result["timingExamined"] = timing["examined"]
+            return result
+        except (ValueError, TypeError) as error:
+            raise HTTPException(409, f"Check the schedule before searching: {error}") from error
+
     disruption = Disruption(source.block_ref, request.overrunMinutes, "overrun")
     if not any(links.values()):
         notes.add("No active hard links recorded. Check patient pathways manually.")

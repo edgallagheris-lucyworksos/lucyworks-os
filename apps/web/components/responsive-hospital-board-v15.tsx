@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiJson, apiPost } from "@/lib/api";
+import { RecoveryOptions } from "@/components/recovery-options";
 import { OverrunPreview } from "@/components/overrun-preview";
 import { useOperationalContext } from "@/lib/operational-context";
 
@@ -643,6 +644,15 @@ export function ResponsiveHospitalBoardV15() {
                 board.blocks.map(b => [b.blockRef, b.version]), board.areas])}
               premisesRef={premisesRef} operationalDate={operationalDate}
               blockRef={selected.blockRef} expectedVersion={selected.version}
+            />
+          )}
+
+          {!["done", "completed", "cancelled"].includes(selected.status) && (
+            <RecoveryOptions
+              key={JSON.stringify([premisesRef, operationalDate, selected.blockRef,
+                board.blocks.map(b => [b.blockRef, b.version]), board.areas])}
+              blocks={board.blocks} selected={selected}
+              premisesRef={premisesRef} operationalDate={operationalDate}
             />
           )}
 
