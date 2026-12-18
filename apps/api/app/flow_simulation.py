@@ -9,7 +9,8 @@ from sqlmodel import Session, select
 
 from app.control_plane_models import ServiceAvailability
 from app.flow_hospital_state import Disruption, FlowBlock, HospitalState, apply_disruption, reflow
-from app.hospital_ops_models import OperationalArea, OperationalBlock, OperationalDependency
+from app.flow_forecast import ForecastRequest, forecast
+from app.hospital_ops_models import HospitalPremises, OperationalArea, OperationalBlock, OperationalDependency
 from app.hospital_ops_service import (
     _equipment_tokens, _staff_tokens, normalise_dt, parse_json, review_schedule,
 )
@@ -48,14 +49,14 @@ def _pressure(rows, areas):
     return issues
 
 
-def simulate_day(session: Session, site: str, request: SimulationRequest | RecoveryRequest) -> dict:
+def simulate_day(session: Session, site: str, request: SimulationRequest | RecoveryRequest | ForecastRequest) -> dict:
     day = request.operationalDate
     rows = session.exec(select(OperationalBlock).where(
         OperationalBlock.premises_ref == site, OperationalBlock.operational_date == day,
         OperationalBlock.status.notin_(["cancelled", "done", "completed"]),
     ).order_by(OperationalBlock.starts_at, OperationalBlock.block_ref)).all()
     by_id = {r.block_ref: r for r in rows}
-    if isinstance(request, RecoveryRequest):
+    if isinstance(request, (RecoveryRequest, ForecastRequest)):
         if request.versions != {k: r.version for k, r in by_id.items()}:
             raise HTTPException(409, "Schedule changed. Refresh before comparing plans.")
     else:
@@ -125,6 +126,15 @@ def simulate_day(session: Session, site: str, request: SimulationRequest | Recov
         previous[area.area_ref] = key
 
     state = HospitalState(tuple(blocks))
+    if isinstance(request, ForecastRequest):
+        site_row = session.exec(select(HospitalPremises).where(HospitalPremises.premises_ref == site)).first()
+        if not site_row:
+            notes.add("Site timezone unavailable. Using Europe/London.")
+        try:
+            return forecast(request, state, by_id, areas, edges, staff, shifts, services, notes,
+                            origin, site_row.timezone_name if site_row else "Europe/London")
+        except (ValueError, TypeError) as error:
+            raise HTTPException(409, f"Check schedule records before forecasting: {error}") from error
     original = {b.id: b for b in blocks}
     if isinstance(request, RecoveryRequest):
         try:

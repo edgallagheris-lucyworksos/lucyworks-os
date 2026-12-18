@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiJson, apiPost } from "@/lib/api";
 import { RecoveryOptions } from "@/components/recovery-options";
+import { DayForecast } from "@/components/day-forecast";
 import { OverrunPreview } from "@/components/overrun-preview";
 import { useOperationalContext } from "@/lib/operational-context";
 
@@ -504,6 +505,12 @@ export function ResponsiveHospitalBoardV15() {
         </label>
         <strong>{status}</strong>
       </section>
+
+      {board.operationalDate === operationalDate && (
+        <DayForecast key={JSON.stringify([premisesRef, operationalDate, board.areas,
+          board.blocks.map(b => [b.blockRef,b.version,b.status]), board.summary.lastChangeId])}
+          premisesRef={premisesRef} operationalDate={operationalDate} blocks={board.blocks}/>
+      )}
 
       <section className="kpis">
         <article><b>{board.summary.blocks}</b><small>blocks</small></article>

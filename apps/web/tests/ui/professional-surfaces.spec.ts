@@ -184,3 +184,33 @@ test("combine disruptions, review a ranked plan and clear stale results on edit"
   expect(posts).toHaveLength(2);
   expect(posts.every(url=>url.endsWith("/recovery-options"))).toBe(true);
 });
+
+test("forecast a dated board and invalidate results on assumption edits", async ({page})=>{
+  await mockHospitalApi(page);
+  const posts:string[]=[];
+  page.on("request",req=>{ if(req.method()==="POST" && /master-board|hospital-ops/.test(req.url())) posts.push(req.url()); });
+  await page.route("**/api/v11/master-board/day?**",route=>route.fulfill({
+    json:{...hospitalBoard, operationalDate:new URL(route.request().url()).searchParams.get("operational_date")},
+  }));
+  await page.route("**/api/v11/master-board/forecast",route=>{
+    expect(route.request().postDataJSON()).toMatchObject({trials:2000,versions:{"block-1":1,"block-2":1}});
+    return route.fulfill({json:{
+      readOnly:true,assumptionBased:true,timezone:"Europe/London",notes:[],recordedChecks:{},
+      baseline:{delayMinutes:0,lateBlocks:0,finish:later},dayRiskPct:{lateStart:40,lateFinish:3,shiftGap:5,protectedAtRisk:1},
+      medianFinish:later,p90Finish:later,meanDelay:20,p90Delay:45,blocks:[],
+      windows:[{area:"MRI",areaRef:"mri-1",hour:"11:00 GMT",riskPct:40,shiftGapPct:5,driver:"staff"}],
+    }});
+  });
+  await page.goto("/hospital-board");
+  await page.getByRole("button",{name:"Schedule control"}).click();
+  const view=page.locator(".dayForecast");
+  await view.getByText(/Forecast pressure/).click();
+  await view.getByRole("button",{name:"Run 2,000 days"}).click();
+  await expect(view.getByText("MRI · 11:00 GMT")).toBeVisible();
+  await view.getByText("Adjust assumptions").click();
+  await view.getByLabel(/Simulated days/).fill("0");
+  await expect(view.getByText("MRI · 11:00 GMT")).toHaveCount(0);
+  await expect(view.getByRole("button",{name:"Run 0 days"})).toBeDisabled();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toContain("/forecast");
+});

@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from app.auth import AuthContext, require_authenticated, require_roles
 from app.database import get_session
+from app.flow_forecast import ForecastRequest
 from app.flow_planner import RecoveryRequest
 from app.flow_simulation import SimulationRequest, simulate_day
 from app.operating_context_v26_service import OperatingContext, resolve_context
@@ -421,6 +422,16 @@ def simulate_overrun(
 @router.post("/recovery-options")
 def recovery_options(
     payload: RecoveryRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_authenticated),
+) -> dict[str, Any]:
+    context = _board_read_context(session, auth, payload.premisesRef)
+    return simulate_day(session, context.premises_ref, payload)
+
+
+@router.post("/forecast")
+def forecast_day(
+    payload: ForecastRequest,
     session: Session = Depends(get_session),
     auth: AuthContext = Depends(require_authenticated),
 ) -> dict[str, Any]:
