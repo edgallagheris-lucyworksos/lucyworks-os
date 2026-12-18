@@ -64,7 +64,7 @@ async function mock(page: Page) {
 test.beforeEach(async ({ page }) => { await mock(page); });
 
 test("command centre handles forty rooms and at least one hundred represented staff without turning them into cards", async ({ page }) => {
-  await page.goto("/hospital-board", { waitUntil: "networkidle" });
+  await page.goto("/hospital-board", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".roomRow")).toHaveCount(40);
   await expect.poll(async () => page.locator(".staffList button").count()).toBeGreaterThanOrEqual(100);
   await expect(page.locator(".hccKpis article").first()).toContainText("40");
@@ -73,7 +73,7 @@ test("command centre handles forty rooms and at least one hundred represented st
 });
 
 test("room, staff, exception and case controls all change real state", async ({ page }) => {
-  await page.goto("/hospital-board", { waitUntil: "networkidle" });
+  await page.goto("/hospital-board", { waitUntil: "domcontentloaded" });
   await page.getByLabel("Search hospital command").fill("Imaging 5");
   await expect(page.locator(".roomRow")).toHaveCount(1);
   await page.getByLabel("Search hospital command").fill("");
@@ -93,7 +93,7 @@ test("room, staff, exception and case controls all change real state", async ({ 
 });
 
 test("the detailed scheduler and staffing views remain reachable from the same hospital page", async ({ page }) => {
-  await page.goto("/hospital-board", { waitUntil: "networkidle" });
+  await page.goto("/hospital-board", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Schedule control" }).click();
   await expect(page.getByRole("heading", { name: "15-minute operating grid" })).toBeVisible();
   await page.getByRole("button", { name: "Staff detail" }).click();

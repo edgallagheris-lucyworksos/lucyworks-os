@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from app.flow_hospital_state import HospitalState, Collision, FlowBlock, detect_collisions
+from app.flow_hospital_state import HospitalState, Collision, detect_collisions, reflow
 
 
 @dataclass(frozen=True)
@@ -37,14 +37,16 @@ def propose_collision_resolutions(state: HospitalState) -> tuple[RecoveryCandida
             if new_start <= moving.start_minute:
                 continue
             moved = replace(moving, start_minute=new_start)
-            candidate_state = state.replace_block(moved)
+            result = reflow(state.replace_block(moved))
+            candidate_state = result.state
+            new_start = candidate_state.block(moving.id).start_minute
             key = (moving.id, new_start)
             suggestions[key] = RecoveryCandidate(
                 moved_block_id=moving.id,
                 new_start_minute=new_start,
                 delay_minutes=new_start - moving.start_minute,
                 resulting_state=candidate_state,
-                remaining_collisions=detect_collisions(candidate_state),
+                remaining_collisions=result.collisions,
             )
     return tuple(sorted(
         suggestions.values(),

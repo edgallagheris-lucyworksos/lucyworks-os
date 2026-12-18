@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 
 from app.auth import AuthContext, require_authenticated, require_roles
 from app.database import get_session
+from app.flow_simulation import SimulationRequest, simulate_day
 from app.operating_context_v26_service import OperatingContext, resolve_context
 from app.hospital_ops_models import OperationalArea, OperationalBlock, OperationalCommand
 from app.hospital_ops_service import (
@@ -390,3 +391,13 @@ def apply_emergency(
     session.refresh(emergency)
     result["emergencyBlock"] = block_dict(emergency)
     return result
+
+
+@router.post("/simulate")
+def simulate_overrun(
+    payload: SimulationRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_authenticated),
+) -> dict[str, Any]:
+    context = authorised_context(session, auth, payload.premisesRef)
+    return simulate_day(session, context.premises_ref, payload)

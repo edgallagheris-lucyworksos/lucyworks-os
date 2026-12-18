@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Iterable
+from graphlib import CycleError, TopologicalSorter
 
 
 @dataclass(frozen=True)
@@ -13,6 +13,9 @@ class FlowBlock:
     staff_ref: str | None = None
     resource_ref: str | None = None
     depends_on: tuple[str, ...] = ()
+
+    # Per-predecessor minimum gap, in addition to finish-to-start.
+    lags: tuple[tuple[str, int], ...] = ()
 
     @property
     def end_minute(self) -> int:
@@ -82,39 +85,46 @@ def detect_collisions(state: HospitalState) -> tuple[Collision, ...]:
     return tuple(collisions)
 
 
+def reflow(state: HospitalState) -> PropagationResult:
+    """Resolve each join once, after all incoming edges have settled."""
+    blocks = {b.id: b for b in state.blocks}
+    if len(blocks) != len(state.blocks):
+        raise ValueError("duplicate block id")
+    graph = TopologicalSorter()
+    for key in sorted(blocks):
+        b = blocks[key]
+        if b.duration_minutes <= 0:
+            raise ValueError("non-positive block duration")
+        if set(b.depends_on) - blocks.keys():
+            raise ValueError("missing predecessor")
+        if any(parent not in b.depends_on or lag < 0 for parent, lag in b.lags):
+            raise ValueError("invalid dependency lag")
+        graph.add(key, *sorted(b.depends_on))
+
+    impacts = []
+    try:
+        for key in graph.static_order():
+            b = blocks[key]
+            if not b.depends_on:
+                continue
+            gaps = dict(b.lags)
+            earliest, cause = max(
+                (blocks[parent].end_minute + gaps.get(parent, 0), parent)
+                for parent in b.depends_on
+            )
+            if earliest > b.start_minute:
+                blocks[key] = replace(b, start_minute=earliest)
+                impacts.append(Impact(key, cause, f"waiting for {cause} and its required gap",
+                                      earliest, earliest - b.start_minute))
+    except CycleError as exc:
+        raise ValueError("cyclic dependencies") from exc
+    updated = HospitalState(tuple(blocks[b.id] for b in state.blocks))
+    return PropagationResult(updated, tuple(impacts), detect_collisions(updated))
+
+
 def apply_disruption(state: HospitalState, disruption: Disruption) -> PropagationResult:
     if disruption.delay_minutes < 0:
         raise ValueError("delay_minutes must be non-negative")
-
     source = state.block(disruption.block_id)
-    updated = state.replace_block(replace(source, duration_minutes=source.duration_minutes + disruption.delay_minutes))
-    impacts: list[Impact] = []
-    queue = [source.id]
-    seen: set[tuple[str, str]] = set()
-
-    while queue:
-        cause_id = queue.pop(0)
-        cause = updated.block(cause_id)
-        for candidate in updated.blocks:
-            if cause_id not in candidate.depends_on:
-                continue
-            edge = (cause_id, candidate.id)
-            if edge in seen:
-                continue
-            seen.add(edge)
-            earliest = max(candidate.start_minute, cause.end_minute)
-            delay = earliest - candidate.start_minute
-            if delay <= 0:
-                continue
-            shifted = replace(candidate, start_minute=earliest)
-            updated = updated.replace_block(shifted)
-            impacts.append(Impact(
-                block_id=candidate.id,
-                cause_block_id=cause_id,
-                reason=f"dependency {cause_id} now ends at {cause.end_minute}",
-                earliest_start_minute=earliest,
-                delay_minutes=delay,
-            ))
-            queue.append(candidate.id)
-
-    return PropagationResult(updated, tuple(impacts), detect_collisions(updated))
+    extended = replace(source, duration_minutes=source.duration_minutes + disruption.delay_minutes)
+    return reflow(state.replace_block(extended))

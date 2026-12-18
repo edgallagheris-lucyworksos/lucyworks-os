@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiJson, apiPost } from "@/lib/api";
+import { OverrunPreview } from "@/components/overrun-preview";
 import { useOperationalContext } from "@/lib/operational-context";
 
 type Area = {
@@ -181,7 +182,7 @@ export const responsiveBoardRoles = [
 ];
 
 export function ResponsiveHospitalBoardV15() {
-  const { premisesRef, siteName } = useOperationalContext();
+  const { premisesRef, siteName, resolving } = useOperationalContext();
   const [query, setQuery] = useState("");
   const [operationalDate, setOperationalDate] = useState(today());
   const [board, setBoard] = useState<Board | null>(null);
@@ -208,6 +209,7 @@ export function ResponsiveHospitalBoardV15() {
   const [emergencyKey, setEmergencyKey] = useState("");
 
   const refresh = useCallback(async () => {
+    if (resolving) return;
     try {
       const data = await apiGet<Board>(
         `/api/v11/master-board/day?premises_ref=${encodeURIComponent(premisesRef)}&operational_date=${operationalDate}`,
@@ -223,7 +225,7 @@ export function ResponsiveHospitalBoardV15() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Board unavailable");
     }
-  }, [operationalDate, premisesRef]);
+  }, [operationalDate, premisesRef, resolving]);
 
   useEffect(() => {
     void refresh();
@@ -635,7 +637,16 @@ export function ResponsiveHospitalBoardV15() {
           <label>Lead staff name<input value={leadStaffName} onChange={(event) => setLeadStaffName(event.target.value)} /></label>
           <button onClick={() => void patchSelected({ commandType: "AssignStaff", leadStaffRef, leadStaffName, action: "assigned verified staff reference", reason: "hospital operations board assignment" })}>Save assignment</button>
 
-          <h3>Delay propagation</h3>
+          {!["done", "completed", "cancelled"].includes(selected.status) && (
+            <OverrunPreview
+              key={JSON.stringify([premisesRef, operationalDate, selected.blockRef,
+                board.blocks.map(b => [b.blockRef, b.version]), board.areas])}
+              premisesRef={premisesRef} operationalDate={operationalDate}
+              blockRef={selected.blockRef} expectedVersion={selected.version}
+            />
+          )}
+
+          <h3>Live schedule · shift start and finish</h3>
           <label>Delay minutes<input type="number" min={-720} max={1440} value={delayMinutes} onChange={(event) => setDelayMinutes(Number(event.target.value))} /></label>
           <button onClick={() => void previewDelay()}>Preview consequences</button>
           {delayPreview ? (

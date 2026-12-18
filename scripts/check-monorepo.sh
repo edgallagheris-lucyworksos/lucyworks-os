@@ -17,6 +17,7 @@ cd "$ROOT/apps/api"
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python import_all_smoke_test.py
+python -m unittest test_flow_simulation
 python smoke_test.py
 python hospital_scale_smoke_test.py
 python flow_state_smoke_test.py

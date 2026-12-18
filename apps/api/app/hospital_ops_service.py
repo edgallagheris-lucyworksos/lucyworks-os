@@ -769,67 +769,16 @@ def _add_conflict(target: list[dict[str, Any]], *, conflict_type: str, severity:
     })
 
 
-def detect_constraints(session: Session, premises_ref: str, operational_date: date, persist: bool = True) -> list[dict[str, Any]]:
-    blocks = session.exec(
-        select(OperationalBlock)
-        .where(OperationalBlock.premises_ref == premises_ref, OperationalBlock.operational_date == operational_date)
-        .order_by(OperationalBlock.starts_at, OperationalBlock.area_ref)
-    ).all()
-    blocks = [row for row in blocks if row.status not in {"cancelled", "done"}]
-    areas = {row.area_ref: row for row in session.exec(select(OperationalArea).where(OperationalArea.premises_ref == premises_ref)).all()}
-    dependencies = session.exec(select(OperationalDependency).where(OperationalDependency.premises_ref == premises_ref)).all()
+def review_schedule(
+    blocks: list[OperationalBlock], areas: dict[str, OperationalArea],
+    dependencies: Iterable[OperationalDependency], staff_rows: Iterable[StaffMember],
+    shifts: list[Shift], services: Iterable[ServiceAvailability],
+) -> list[dict[str, Any]]:
+    """Shared read-only checks for the recorded board and hypothetical times."""
     by_ref = {row.block_ref: row for row in blocks}
     conflicts: list[dict[str, Any]] = []
-
-    # Capacity, person and equipment overlap.
-    for index, first in enumerate(blocks):
-        for second in blocks[index + 1:]:
-            if not overlaps(first.starts_at, first.ends_at, second.starts_at, second.ends_at):
-                continue
-            if first.area_ref == second.area_ref:
-                area = areas.get(first.area_ref)
-                simultaneous = [item for item in blocks if item.area_ref == first.area_ref and overlaps(first.starts_at, first.ends_at, item.starts_at, item.ends_at)]
-                capacity = area.capacity if area else 1
-                if len(simultaneous) > capacity:
-                    related = sorted({item.block_ref for item in simultaneous if item.block_ref != first.block_ref})
-                    _add_conflict(conflicts, conflict_type="area_capacity", severity="red", block=first, related=related, explanation=f"{first.area_name} has {len(simultaneous)} simultaneous blocks but capacity is {capacity}.", options=[
-                        _option("move_block", "Move a lower-priority block", "Use another compatible area or later time.", 95),
-                        _option("swap_blocks", "Swap cases", "Swap with a compatible later case after checking patient priority.", 80),
-                        _option("override", "Emergency override", "Proceed only with named senior approval and a recorded safety justification.", 20),
-                    ])
-            common_staff = _staff_tokens(first) & _staff_tokens(second)
-            if common_staff:
-                _add_conflict(conflicts, conflict_type="staff_overlap", severity="red", block=first, related=[second.block_ref], explanation=f"Staff {', '.join(sorted(common_staff))} are assigned to overlapping blocks {first.block_ref} and {second.block_ref}.", options=[
-                    _option("reassign_staff", "Assign alternative qualified staff", "Select a staff member on shift with the required competencies.", 100),
-                    _option("move_block", "Move one block", "Move the lower-priority block outside the overlap.", 85),
-                ])
-            common_equipment = _equipment_tokens(first) & _equipment_tokens(second)
-            if common_equipment:
-                _add_conflict(conflicts, conflict_type="equipment_overlap", severity="red", block=first, related=[second.block_ref], explanation=f"Equipment {', '.join(sorted(common_equipment))} is allocated to overlapping work.", options=[
-                    _option("reassign_equipment", "Use alternative equipment", "Select a compatible available equipment item.", 95),
-                    _option("move_block", "Move one block", "Move one block until the equipment is released and cleaned.", 85),
-                ])
-
-    # Turnover windows.
-    by_area: dict[str, list[OperationalBlock]] = defaultdict(list)
-    for block in blocks:
-        by_area[block.area_ref].append(block)
-    for area_ref, rows in by_area.items():
-        area = areas.get(area_ref)
-        turnover = area.turnover_minutes if area else 0
-        ordered = sorted(rows, key=lambda row: row.starts_at)
-        for previous, current in zip(ordered, ordered[1:]):
-            gap = int((normalise_dt(current.starts_at) - normalise_dt(previous.ends_at)).total_seconds() / 60)
-            if gap < turnover:
-                _add_conflict(conflicts, conflict_type="turnover_window", severity="red", block=current, related=[previous.block_ref], explanation=f"{current.area_name} has {gap} minutes turnover between cases; {turnover} minutes is required.", options=[
-                    _option("move_block", "Move the later case", f"Delay {current.block_ref} by at least {turnover - gap} minutes.", 100, {"minutes": turnover - gap}),
-                    _option("alternate_area", "Use another compatible area", "Move the case if another prepared area is available.", 80),
-                ])
-
     # Staff shift and skill checks.
-    staff_rows = session.exec(select(StaffMember).where(StaffMember.active == True)).all()
     staff_by_ref = {str(row.id): row for row in staff_rows if row.id is not None}
-    shifts = session.exec(select(Shift)).all()
     shifts_by_staff: dict[str, list[Shift]] = defaultdict(list)
     for shift in shifts:
         shifts_by_staff[str(shift.staff_member_id)].append(shift)
@@ -897,7 +846,6 @@ def detect_constraints(session: Session, premises_ref: str, operational_date: da
             ])
 
     # Declared service availability.
-    services = session.exec(select(ServiceAvailability).where(ServiceAvailability.premises_ref == premises_ref)).all()
     unavailable_departments = {row.department.lower(): row for row in services if row.operational_status != "available" or not all([row.staffing_ready, row.equipment_ready, row.consumables_ready])}
     for block in blocks:
         area = areas.get(block.area_ref)
@@ -909,6 +857,70 @@ def detect_constraints(session: Session, premises_ref: str, operational_date: da
                 _option("alternate_service", "Move to available service", "Use another compatible area or partner service.", 100),
                 _option("defer", "Defer with communication", "Reschedule and record owner/referring-vet communication.", 75),
             ])
+
+    return conflicts
+
+
+def detect_constraints(session: Session, premises_ref: str, operational_date: date, persist: bool = True) -> list[dict[str, Any]]:
+    blocks = session.exec(
+        select(OperationalBlock)
+        .where(OperationalBlock.premises_ref == premises_ref, OperationalBlock.operational_date == operational_date)
+        .order_by(OperationalBlock.starts_at, OperationalBlock.area_ref)
+    ).all()
+    blocks = [row for row in blocks if row.status not in {"cancelled", "done"}]
+    areas = {row.area_ref: row for row in session.exec(select(OperationalArea).where(OperationalArea.premises_ref == premises_ref)).all()}
+    dependencies = session.exec(select(OperationalDependency).where(OperationalDependency.premises_ref == premises_ref)).all()
+    conflicts: list[dict[str, Any]] = []
+
+    # Capacity, person and equipment overlap.
+    for index, first in enumerate(blocks):
+        for second in blocks[index + 1:]:
+            if not overlaps(first.starts_at, first.ends_at, second.starts_at, second.ends_at):
+                continue
+            if first.area_ref == second.area_ref:
+                area = areas.get(first.area_ref)
+                simultaneous = [item for item in blocks if item.area_ref == first.area_ref and overlaps(first.starts_at, first.ends_at, item.starts_at, item.ends_at)]
+                capacity = area.capacity if area else 1
+                if len(simultaneous) > capacity:
+                    related = sorted({item.block_ref for item in simultaneous if item.block_ref != first.block_ref})
+                    _add_conflict(conflicts, conflict_type="area_capacity", severity="red", block=first, related=related, explanation=f"{first.area_name} has {len(simultaneous)} simultaneous blocks but capacity is {capacity}.", options=[
+                        _option("move_block", "Move a lower-priority block", "Use another compatible area or later time.", 95),
+                        _option("swap_blocks", "Swap cases", "Swap with a compatible later case after checking patient priority.", 80),
+                        _option("override", "Emergency override", "Proceed only with named senior approval and a recorded safety justification.", 20),
+                    ])
+            common_staff = _staff_tokens(first) & _staff_tokens(second)
+            if common_staff:
+                _add_conflict(conflicts, conflict_type="staff_overlap", severity="red", block=first, related=[second.block_ref], explanation=f"Staff {', '.join(sorted(common_staff))} are assigned to overlapping blocks {first.block_ref} and {second.block_ref}.", options=[
+                    _option("reassign_staff", "Assign alternative qualified staff", "Select a staff member on shift with the required competencies.", 100),
+                    _option("move_block", "Move one block", "Move the lower-priority block outside the overlap.", 85),
+                ])
+            common_equipment = _equipment_tokens(first) & _equipment_tokens(second)
+            if common_equipment:
+                _add_conflict(conflicts, conflict_type="equipment_overlap", severity="red", block=first, related=[second.block_ref], explanation=f"Equipment {', '.join(sorted(common_equipment))} is allocated to overlapping work.", options=[
+                    _option("reassign_equipment", "Use alternative equipment", "Select a compatible available equipment item.", 95),
+                    _option("move_block", "Move one block", "Move one block until the equipment is released and cleaned.", 85),
+                ])
+
+    # Turnover windows.
+    by_area: dict[str, list[OperationalBlock]] = defaultdict(list)
+    for block in blocks:
+        by_area[block.area_ref].append(block)
+    for area_ref, rows in by_area.items():
+        area = areas.get(area_ref)
+        turnover = area.turnover_minutes if area else 0
+        ordered = sorted(rows, key=lambda row: row.starts_at)
+        for previous, current in zip(ordered, ordered[1:]):
+            gap = int((normalise_dt(current.starts_at) - normalise_dt(previous.ends_at)).total_seconds() / 60)
+            if gap < turnover:
+                _add_conflict(conflicts, conflict_type="turnover_window", severity="red", block=current, related=[previous.block_ref], explanation=f"{current.area_name} has {gap} minutes turnover between cases; {turnover} minutes is required.", options=[
+                    _option("move_block", "Move the later case", f"Delay {current.block_ref} by at least {turnover - gap} minutes.", 100, {"minutes": turnover - gap}),
+                    _option("alternate_area", "Use another compatible area", "Move the case if another prepared area is available.", 80),
+                ])
+
+    staff_rows = session.exec(select(StaffMember).where(StaffMember.active == True)).all()
+    shifts = session.exec(select(Shift)).all()
+    services = session.exec(select(ServiceAvailability).where(ServiceAvailability.premises_ref == premises_ref)).all()
+    conflicts.extend(review_schedule(blocks, areas, dependencies, staff_rows, shifts, services))
 
     # Deduplicate identical detections.
     unique: dict[str, dict[str, Any]] = {item["fingerprint"]: item for item in conflicts}

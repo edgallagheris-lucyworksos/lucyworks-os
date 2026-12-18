@@ -63,7 +63,8 @@ async function mockHospitalApi(page: Page) {
 }
 
 async function assertProfessionalSurface(page: Page, path: string, expectedHeading: RegExp, screenshotName: string) {
-  await page.goto(path, { waitUntil: "networkidle" });
+  // The board polls continuously. Assert readiness using the visible heading below.
+  await page.goto(path, { waitUntil: path === "/hospital-board" ? "domcontentloaded" : "networkidle" });
   await expect(page.getByRole("heading", { name: expectedHeading }).first()).toBeVisible();
   const bodyText = (await page.locator("body").innerText()).toLowerCase();
   for (const forbidden of ["prototype", "synthetic referral", "patient command v16", "guided referral intake v31", "care brief v16", "automation v23"]) expect(bodyText).not.toContain(forbidden);
@@ -112,3 +113,36 @@ for (const viewport of [{ name: "desktop", width: 1440, height: 1000 }, { name: 
     });
   });
 }
+
+test("schedule overrun preview never applies a delay", async ({ page }) => {
+  await mockHospitalApi(page);
+  const writes: string[] = [];
+  page.on("request", request => {
+    if ((request.method() !== "GET" && request.url().includes("/master-board/")) ||
+        request.url().includes("/hospital-ops/blocks/")) writes.push(request.url());
+  });
+  await page.route("**/api/v11/master-board/day?**", route => route.fulfill({
+    json: { ...hospitalBoard, liveWindow: { ...hospitalBoard.liveWindow, blocks: hospitalBoard.blocks } },
+  }));
+  const baseline = { changes: [], startDelayMinutes: 0, issues: [] };
+  await page.route("**/api/v11/master-board/simulate", route => {
+    expect(route.request().postDataJSON()).toMatchObject({
+      blockRef: "block-1", expectedVersion: 1, overrunMinutes: 45,
+    });
+    return route.fulfill({ json: { readOnly: true, blockCount: 2, baseline, notes: [],
+      linked: baseline, roomOrder: { ...baseline, startDelayMinutes: 15 } } });
+  });
+  await page.goto("/hospital-board");
+  await page.getByRole("button", {name: "Schedule control"}).click();
+  await page.locator(".liveStrip button").filter({hasText: "Mabel"}).click();
+  const form = page.getByRole("region", {name: "Overrun simulation"});
+  await form.getByLabel("Extra minutes").fill("0");
+  await expect(form.getByRole("button", {name: "Compare impact"})).toBeDisabled();
+  await form.getByLabel("Extra minutes").fill("45");
+  await form.getByRole("button", {name: "Compare impact"}).click();
+  await expect(form.getByText(/15 min total start delay/)).toBeVisible();
+  await form.getByRole("button", {name: "Clear comparison"}).click();
+  await expect(form.getByText(/15 min total start delay/)).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain("/simulate");
+});
